@@ -5,6 +5,7 @@
 <section class="preview-wrap">
   <h1>{{ t('photos_title') }}</h1>
   <p class="form-sub">{{ t('photos_sub') }}</p>
+  <p class="form-sub">{{ t('photos_create_hint') }}</p>
 
   <div class="drop-zone" id="dropZone">
     <label class="submit-btn pick-btn" for="fileInput">{{ t('photos_choose') }}</label>
@@ -61,7 +62,9 @@
     summary: {{ t('photos_summary')|tojson }},
     uploadBtn: {{ t('photos_upload_btn')|tojson }},
     progress: {{ t('photos_progress')|tojson }},
-    finished: {{ t('photos_finished')|tojson }}
+    finished: {{ t('photos_finished')|tojson }},
+    createNew: {{ t('photos_create_new')|tojson }},
+    newBadge: {{ t('photos_new_badge')|tojson }}
   };
   var CHECK_URL = {{ url_for('photos_check')|tojson }};
   var UPLOAD_URL = {{ url_for('photos_upload')|tojson }};
@@ -74,13 +77,15 @@
   function fill(tpl, vars) {
     return tpl.replace(/\{(\w+)\}/g, function (_, k) { return vars[k]; });
   }
+  function effId(it) { return it.status === 'ok' ? it.id : (it.create ? it.new_id : null); }
+  function canUpload(it) { return it.status === 'ok' || (it.status === 'unknown_id' && it.create && it.new_id); }
   function keyOf(it) {
-    return [String(it.id || '').toLowerCase(), ('000' + it.number).slice(-3), it.name.toLowerCase()].join('\u0000');
+    return [String(effId(it) || '').toLowerCase(), ('000' + it.number).slice(-3), it.name.toLowerCase()].join('\u0000');
   }
 
   function render() {
     var ordered = items.slice().sort(function (a, b) {
-      var pa = a.status === 'ok' ? 1 : 0, pb = b.status === 'ok' ? 1 : 0;
+      var pa = canUpload(a) ? 1 : 0, pb = canUpload(b) ? 1 : 0;
       if (pa !== pb) return pa - pb;                 // problems first
       return keyOf(a) < keyOf(b) ? -1 : keyOf(a) > keyOf(b) ? 1 : 0;
     });
@@ -90,7 +95,9 @@
       var tr = document.createElement('tr');
       var c1 = document.createElement('td'); c1.textContent = it.name;
       var c2 = document.createElement('td'); c2.className = 'num';
-      c2.textContent = it.status === 'ok' ? it.id + (it.number ? ' (' + it.number + ')' : '') : '—';
+      c2.textContent = canUpload(it)
+        ? effId(it) + (it.number ? ' (' + it.number + ')' : '') + (it.status === 'ok' ? '' : ' — ' + STR.newBadge)
+        : '—';
       var c3 = document.createElement('td');
       var text, cls = '';
       if (it.state === 'done') { text = STR.done; cls = 'st-ok'; }
@@ -98,16 +105,35 @@
       else if (it.state === 'failed') { text = STR[it.msg] || STR.failed; cls = 'st-bad'; }
       else if (it.status === 'ok') { text = STR.ready; }
       else if (it.status === 'checking') { text = '…'; }
+      else if (it.status === 'unknown_id' && it.create) { text = STR.ready; }
       else { text = STR[it.status] || STR.failed; cls = 'st-bad'; }
       c3.textContent = text; c3.className = cls;
+      if (it.status === 'unknown_id' && it.new_id && it.state === 'pending') {
+        // offer to create the missing product; ticking it applies to every photo of that ID
+        var lab = document.createElement('label');
+        lab.className = 'create-line';
+        var cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.checked = !!it.create; cb.disabled = running;
+        cb.addEventListener('change', function () {
+          var on = cb.checked, key = it.new_id.toLowerCase();
+          items.forEach(function (o) {
+            if (o.status === 'unknown_id' && o.new_id && o.new_id.toLowerCase() === key) o.create = on;
+          });
+          render();
+        });
+        var span = document.createElement('span');
+        span.textContent = fill(STR.createNew, { id: it.new_id });
+        lab.appendChild(cb); lab.appendChild(span);
+        c3.appendChild(lab);
+      }
       tr.appendChild(c1); tr.appendChild(c2); tr.appendChild(c3);
       body.appendChild(tr);
     });
 
-    var ready = items.filter(function (i) { return i.status === 'ok' && i.state === 'pending'; }).length;
+    var ready = items.filter(function (i) { return canUpload(i) && i.state === 'pending'; }).length;
     var failed = items.filter(function (i) { return i.state === 'failed'; }).length;
     var done = items.filter(function (i) { return i.state === 'done'; }).length;
-    var problems = items.filter(function (i) { return i.status !== 'ok' && i.status !== 'checking'; }).length;
+    var problems = items.filter(function (i) { return !canUpload(i) && i.status !== 'checking'; }).length;
     $('listArea').hidden = items.length === 0;
     $('summary').textContent = fill(STR.summary, { ready: ready + failed + done, problems: problems });
     var btn = $('uploadBtn');
@@ -135,7 +161,7 @@
       var k = f.name + '|' + f.size + '|' + f.lastModified;
       if (seen[k]) return;
       seen[k] = 1;
-      var it = { file: f, name: f.name, status: 'checking', id: null, number: 0, state: 'pending', msg: '' };
+      var it = { file: f, name: f.name, status: 'checking', id: null, new_id: null, create: false, number: 0, state: 'pending', msg: '' };
       items.push(it); fresh.push(it);
     });
     render();
@@ -154,7 +180,11 @@
         }).then(function (r) { return r.json(); }).then(function (data) {
           (data.results || []).forEach(function (res, idx) {
             var it = chunk[idx];
-            it.status = res.status; it.id = res.id; it.number = res.number || 0;
+            it.status = res.status; it.id = res.id; it.new_id = res.new_id || null; it.number = res.number || 0;
+            if (it.status === 'unknown_id' && it.new_id) {        // keep a choice already made for this ID
+              var twin = items.filter(function (o) { return o !== it && o.create && o.new_id && o.new_id.toLowerCase() === it.new_id.toLowerCase(); })[0];
+              if (twin) it.create = true;
+            }
           });
         }).catch(function () {
           chunk.forEach(function (it) { it.status = 'failed'; });
@@ -164,12 +194,13 @@
   }
 
   function uploadOne(it, front) {
-    var group = items.filter(function (o) { return o.status === 'ok' && o.id === it.id; });
+    var group = items.filter(function (o) { return canUpload(o) && effId(o) === effId(it); });
     var k = group.filter(function (o) { return o.state === 'done' && keyOf(o) < keyOf(it); }).length;
     var fd = new FormData();
     fd.append('file', it.file, it.name);
     fd.append('front', front ? '1' : '0');
     fd.append('index', String(k));
+    if (it.status !== 'ok') fd.append('create', '1');
     it.state = 'uploading'; render();
     return fetch(UPLOAD_URL, { method: 'POST', body: fd, credentials: 'same-origin' })
       .then(function (r) {
@@ -188,11 +219,11 @@
   function run() {
     if (running) return;
     var front = $('frontBox').checked;
-    var todo = items.filter(function (i) { return i.status === 'ok' && (i.state === 'pending' || i.state === 'failed'); });
+    var todo = items.filter(function (i) { return canUpload(i) && (i.state === 'pending' || i.state === 'failed'); });
     if (!todo.length) return;
     // one worker handles one product at a time, its photos in order
     var groups = {};
-    todo.forEach(function (it) { (groups[it.id] = groups[it.id] || []).push(it); });
+    todo.forEach(function (it) { var g = effId(it).toLowerCase(); (groups[g] = groups[g] || []).push(it); });
     var queue = Object.keys(groups).map(function (id) {
       return groups[id].sort(function (a, b) { return keyOf(a) < keyOf(b) ? -1 : 1; });
     });

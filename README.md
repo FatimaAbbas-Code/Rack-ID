@@ -42,7 +42,11 @@ nothing important lives on the app server's own disk.
   fixed, Chinese color names translated). Nothing is created until you
   review a preview where you can untick rows or edit IDs; IDs that already
   exist are flagged and skipped. Parsed quantities are checked against the
-  invoice's own TOTAL row. Stock is left empty (the goods haven't arrived
+  invoice's own TOTAL row. If a style number already exists (for example
+  the photographer created it from a photo first), it is matched regardless
+  of capitals and only its *empty* details — quantity, purchase price,
+  colors, sizes, and a name typed in the preview — are filled in; nothing
+  is overwritten and the invoice photo isn't added. Stock is left empty (the goods haven't arrived
   yet). Only PDF is supported so far — an Excel version needs a sample file.
 - **Exchange rates** (admin, Manage → *Edit rates*) — set how many KWD one
   unit of a foreign currency is worth (e.g. `CNY`). Invoice prices are
@@ -67,7 +71,10 @@ nothing important lives on the app server's own disk.
   the box to add them after the existing ones. Photos are converted
   automatically: JPG/PNG/WEBP in, JPG out, rotated upright, long side capped
   at 2000 px (the original full-size file is not kept). The photographer
-  cannot add, edit or delete products, or see Manage/exports.
+  cannot add, edit or delete products, or see Manage/exports. If a photo's
+  ID isn't in the catalog yet, a **Create new product** box can be ticked
+  next to it (off by default, so a typo doesn't make a stray product); the
+  product is created with just the ID and the photo.
   From any product page, **Manage photos** lets the photographer (or an
   admin) delete a photo or make another one the main photo. A product
   always keeps at least one photo, so the last one can't be deleted.

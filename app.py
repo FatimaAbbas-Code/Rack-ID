@@ -723,6 +723,11 @@ TRANSLATIONS = {
         'login_success': 'Logged in as admin.',
         'login_success_viewer': 'Logged in.',
         'nav_photos': 'Photos',
+        'photos_create_new': 'Create new product {id}',
+        'photos_new_badge': 'new',
+        'photos_create_hint': 'No product with an ID yet? Tick “Create new product” next to it and it is created with just the ID and photo — check the ID carefully first. When the invoice is imported later, the product’s empty details are filled in from it.',
+        'preview_exists_fill': 'Already in catalog — only its empty details will be filled in',
+        'invoice_updated': 'Filled in missing details on {updated} existing product(s).',
         'photos_manage_btn': 'Manage photos',
         'photos_manage_title': 'Manage photos',
         'photos_manage_sub': 'The first photo is the one shown in the catalog. Every product keeps at least one photo.',
@@ -910,6 +915,11 @@ TRANSLATIONS = {
         'login_success': 'تم تسجيل الدخول كمسؤول.',
         'login_success_viewer': 'تم تسجيل الدخول.',
         'nav_photos': 'الصور',
+        'photos_create_new': 'إنشاء منتج جديد {id}',
+        'photos_new_badge': 'جديد',
+        'photos_create_hint': 'المنتج غير موجود بعد؟ ضع علامة على «إنشاء منتج جديد» بجانبه فيُنشأ بالرقم والصورة فقط — تأكد من الرقم أولًا. عند استيراد الفاتورة لاحقًا تُملأ البيانات الفارغة للمنتج منها.',
+        'preview_exists_fill': 'موجود في الكتالوج — ستُملأ بياناته الفارغة فقط',
+        'invoice_updated': 'تم إكمال البيانات الناقصة في {updated} منتج موجود.',
         'photos_manage_btn': 'تعديل الصور',
         'photos_manage_title': 'تعديل الصور',
         'photos_manage_sub': 'أول صورة هي التي تظهر في الكتالوج. يحتفظ كل منتج بصورة واحدة على الأقل.',
@@ -1631,16 +1641,26 @@ def invoice_preview(batch_id):
     conn = get_db()
     cur = conn.cursor()
     placeholders = ','.join(['%s'] * len(rows))
-    cur.execute(f'SELECT id FROM items WHERE id IN ({placeholders})', [r['style'] for r in rows])
-    existing = {row[0] for row in cur.fetchall()}
+    cur.execute(f'SELECT id, name, purchase_price, purchase_qty, colors, sizes FROM items '
+                f'WHERE lower(id) IN ({placeholders})', [r['style'].lower() for r in rows])
+    existing = {}
+    for rid, name, price, qty, colors, sizes in cur.fetchall():
+        existing[rid.lower()] = {
+            'id': rid,
+            # created earlier from a photo (or by hand) and still missing details the invoice has
+            'fillable': qty is None or not colors or not sizes or (price is None and rate is not None),
+        }
     cur.close()
     conn.close()
 
     view_rows = []
     for n, row in enumerate(rows):
+        ex = existing.get(row['style'].lower())
         view_rows.append({
             **row, 'n': n,
-            'exists': row['style'] in existing,
+            'exists': bool(ex),
+            'existing_id': ex['id'] if ex else None,
+            'fillable': bool(ex and ex['fillable']),
             'kwd_price': _kwd_price(row['unit_price'], rate),
         })
     detected = {manifest['meta']['currency']} if manifest['meta'].get('currency') else set()
@@ -1648,7 +1668,7 @@ def invoice_preview(batch_id):
         'invoice_preview.html', batch_id=batch_id, meta=manifest['meta'],
         warnings=manifest['warnings'], rows=view_rows, currency=currency,
         rate=rate, currency_options=sorted(set(rates_map) | detected),
-        creatable=sum(1 for r in view_rows if r['has_photo'] and not r['exists']),
+        creatable=sum(1 for r in view_rows if (r['has_photo'] and not r['exists']) or r['fillable']),
     )
 
 
@@ -1680,9 +1700,9 @@ def invoice_confirm(batch_id):
             continue
         item_id = (request.form.get(f'id_{n}') or '').strip()
         photo_path = os.path.join(bdir, f'{n}.jpg')
-        if not item_id or len(item_id) > 100 or item_id in seen or not os.path.isfile(photo_path):
+        if not item_id or len(item_id) > 100 or item_id.lower() in seen:
             continue
-        seen.add(item_id)
+        seen.add(item_id.lower())
         chosen.append((n, item_id, row, photo_path))
     if not chosen:
         flash(t('invoice_none_selected'), 'error')
@@ -1691,11 +1711,14 @@ def invoice_confirm(batch_id):
     conn = get_db()
     cur = conn.cursor()
     placeholders = ','.join(['%s'] * len(chosen))
-    cur.execute(f'SELECT id FROM items WHERE id IN ({placeholders})', [c[1] for c in chosen])
-    taken = {r[0] for r in cur.fetchall()}
-    chosen = [c for c in chosen if c[1] not in taken]
-    skipped = len(rows) - len(chosen)
-    if not chosen:
+    cur.execute(f'SELECT id FROM items WHERE lower(id) IN ({placeholders})', [c[1].lower() for c in chosen])
+    taken = {r[0].lower(): r[0] for r in cur.fetchall()}
+    # Products that already exist (e.g. created from the photographer's photos)
+    # only get their EMPTY details filled in; nothing is overwritten, no photo added.
+    updates = [(n, taken[item_id.lower()], row) for n, item_id, row, _ in chosen if item_id.lower() in taken]
+    chosen = [c for c in chosen if c[1].lower() not in taken and os.path.isfile(c[3])]
+    skipped = len(rows) - len(chosen) - len(updates)
+    if not chosen and not updates:
         cur.close()
         conn.close()
         flash(t('invoice_none_selected'), 'error')
@@ -1709,8 +1732,9 @@ def invoice_confirm(batch_id):
 
     uploaded = []
     try:
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            uploaded = list(pool.map(upload_one, chosen))
+        if chosen:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                uploaded = list(pool.map(upload_one, chosen))
         now = datetime.now(timezone.utc)
         item_sql, item_params, img_sql, img_params = [], [], [], []
         for (n, item_id, row, _), (image_key, thumb_key) in zip(chosen, uploaded):
@@ -1723,15 +1747,29 @@ def invoice_confirm(batch_id):
             ]
             img_sql.append('(%s, %s, %s, %s, %s, %s)')
             img_params += [uuid.uuid4().hex, item_id, image_key, thumb_key, 0, now]
-        cur.execute(
-            'INSERT INTO items (id, name, category, image_key, thumb_key, date_added, '
-            'purchase_price, sale_price, cost, purchase_qty, sale_qty, stock, colors, sizes) '
-            'VALUES ' + ', '.join(item_sql), item_params
-        )
-        cur.execute(
-            'INSERT INTO item_images (id, item_id, image_key, thumb_key, position, date_added) '
-            'VALUES ' + ', '.join(img_sql), img_params
-        )
+        if chosen:
+            cur.execute(
+                'INSERT INTO items (id, name, category, image_key, thumb_key, date_added, '
+                'purchase_price, sale_price, cost, purchase_qty, sale_qty, stock, colors, sizes) '
+                'VALUES ' + ', '.join(item_sql), item_params
+            )
+            cur.execute(
+                'INSERT INTO item_images (id, item_id, image_key, thumb_key, position, date_added) '
+                'VALUES ' + ', '.join(img_sql), img_params
+            )
+        for n, real_id, row in updates:
+            cur.execute(
+                "UPDATE items SET "
+                "name = CASE WHEN COALESCE(name, '') = '' THEN %s ELSE name END, "
+                "purchase_price = COALESCE(purchase_price, %s), "
+                "purchase_qty = COALESCE(purchase_qty, %s), "
+                "colors = COALESCE(NULLIF(colors, ''), %s), "
+                "sizes = COALESCE(NULLIF(sizes, ''), %s) "
+                "WHERE id = %s",
+                ((request.form.get(f'name_{n}') or '').strip()[:200],
+                 _kwd_price(row['unit_price'], rate), row['qty'],
+                 row['colors'] or None, row['sizes'] or None, real_id)
+            )
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1746,7 +1784,10 @@ def invoice_confirm(batch_id):
     conn.close()
 
     shutil.rmtree(bdir, ignore_errors=True)
-    flash(t('invoice_done').format(created=len(chosen), skipped=skipped), 'success')
+    if chosen or not updates:
+        flash(t('invoice_done').format(created=len(chosen), skipped=skipped), 'success')
+    if updates:
+        flash(t('invoice_updated').format(updated=len(updates)), 'success')
     return redirect(url_for('index'))
 
 
@@ -1782,8 +1823,10 @@ def resolve_photo_files(names):
         conn.close()
 
 
-def attach_photo(item_id, jpeg_bytes, front, index):
+def attach_photo(item_id, jpeg_bytes, front, index, create=False):
     """Add one prepared photo to a product, keeping every existing photo.
+    With create=True a missing product is created first (ID + photo only;
+    an admin fills in the rest, or a later invoice import does).
 
     front=False: goes after the existing photos. front=True: goes in at slot
     `index` ahead of them (so a batch of 4533_1, 4533_2 keeps that order with
@@ -1795,7 +1838,14 @@ def attach_photo(item_id, jpeg_bytes, front, index):
     try:
         cur.execute('SELECT id FROM items WHERE id = %s FOR UPDATE', (item_id,))   # serialise per product
         if not cur.fetchone():
-            raise LookupError(item_id)
+            if not create:
+                raise LookupError(item_id)
+            cur.execute(
+                "INSERT INTO items (id, name, category, image_key, thumb_key, date_added) "
+                "VALUES (%s, '', '', %s, %s, %s) ON CONFLICT (id) DO NOTHING",
+                (item_id, image_key, thumb_key, datetime.now(timezone.utc))
+            )
+            cur.execute('SELECT id FROM items WHERE id = %s FOR UPDATE', (item_id,))
         cur.execute('SELECT id, position FROM item_images WHERE item_id = %s ORDER BY position, date_added', (item_id,))
         order = [(row[0], row[1]) for row in cur.fetchall()]
         new_id = uuid.uuid4().hex
@@ -1854,14 +1904,18 @@ def photos_upload():
         index = 0
 
     match = resolve_photo_files([f.filename])[0]
-    if match['status'] != 'ok':
+    create = (request.form.get('create') == '1' and match['status'] == 'unknown_id'
+              and bool(match.get('new_id')))
+    if create:
+        match['id'] = match['new_id']
+    elif match['status'] != 'ok':
         return jsonify(status=match['status']), 422
     try:
         jpeg, _size = photo_import.prepare_photo(f.read())
     except photo_import.PhotoError:
         return jsonify(status='invalid_image'), 422
     try:
-        count = attach_photo(match['id'], jpeg, front, index)
+        count = attach_photo(match['id'], jpeg, front, index, create=create)
     except LookupError:                         # product deleted while the batch was running
         return jsonify(status='unknown_id'), 422
     except Exception:

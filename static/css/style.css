@@ -843,3 +843,4 @@ body.rtl .brand { flex-direction: row; }
 .photo-manage-card .badge { position: absolute; top: 14px; inset-inline-start: 14px; margin: 0; }
 .photo-manage-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .photo-manage-actions .remove-btn-lg { padding: 7px 12px; font-size: 13px; }
+.create-line { display: flex; gap: 6px; align-items: center; margin-top: 6px; font-weight: 500; color: var(--ink); font-size: 13px; }

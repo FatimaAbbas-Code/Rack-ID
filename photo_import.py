@@ -63,6 +63,8 @@ def resolve_photo_names(filenames, find_ids):
     form is in that collection. Returns one dict per file name, in order:
       {'name', 'status', 'id', 'number'}
     status is one of: ok, bad_type, bad_name, unknown_id, ambiguous.
+    An unknown_id row also carries 'new_id': the ID a new product would get
+    if the user chooses to create one (the name with its _n / (n) stripped).
     """
     parsed = [(name,) + parse_photo_name(name) for name in filenames]
     wanted = {cid.lower() for _, cands, ext in parsed if ext in PHOTO_EXTENSIONS
@@ -78,6 +80,9 @@ def resolve_photo_names(filenames, find_ids):
             row['status'] = 'bad_type'
         elif cands:
             row['status'] = 'unknown_id'
+            new_id, new_number = cands[-1]
+            if len(new_id) <= 100:
+                row.update(new_id=new_id, number=new_number)
             for cid, number in cands:
                 reals = by_lower.get(cid.lower(), [])
                 exact = [r for r in reals if r == cid]
@@ -87,6 +92,8 @@ def resolve_photo_names(filenames, find_ids):
                 if len(reals) > 1:
                     row['status'] = 'ambiguous'
                     break
+            if row['status'] != 'unknown_id':
+                row.pop('new_id', None)
         out.append(row)
     return out
 
