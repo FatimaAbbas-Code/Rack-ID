@@ -2,7 +2,7 @@
 {% block title %}{{ t('nav_catalog') }}{% endblock %}
 {% block content %}
 
-{% if is_viewer and not is_admin %}
+{% if is_viewer and not is_admin and not is_owner %}
 <div class="viewer-note" id="viewerNote">{{ t('viewer_note') }}</div>
 <script>
   setTimeout(function () {

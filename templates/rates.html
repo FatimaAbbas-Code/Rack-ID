@@ -6,6 +6,7 @@
   <h1>{{ t('rates_title') }}</h1>
   <p class="form-sub">{{ t('rates_sub') }}</p>
 
+  {% if is_admin %}
   <form method="post" class="item-form">
     <div class="field-grid">
       <label class="field">
@@ -19,6 +20,7 @@
     </div>
     <button type="submit" class="submit-btn">{{ t('rates_save') }}</button>
   </form>
+  {% endif %}
 
   {% if rates %}
   <table class="rates-table">
@@ -37,9 +39,11 @@
         <td class="num">1 {{ r.code }} = {{ r.rate }} KWD</td>
         <td class="num">{{ r.updated_at.strftime('%Y-%m-%d') }}</td>
         <td>
+          {% if is_admin %}
           <form method="post" action="{{ url_for('delete_rate', code=r.code) }}" class="inline-form">
             <button type="submit" class="remove-btn">{{ t('remove_btn') }}</button>
           </form>
+          {% endif %}
         </td>
       </tr>
       {% endfor %}

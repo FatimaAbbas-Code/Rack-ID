@@ -25,6 +25,8 @@
     {% endif %}
     {% if is_admin %}
       <a href="{{ url_for('upload') }}" class="{{ 'active' if request.endpoint == 'upload' else '' }}">{{ t('nav_add_item') }}</a>
+    {% endif %}
+    {% if can_view_all %}
       <a href="{{ url_for('manage') }}" class="{{ 'active' if request.endpoint == 'manage' else '' }}">{{ t('nav_manage') }}</a>
     {% endif %}
     {% if is_viewer %}

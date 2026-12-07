@@ -59,6 +59,11 @@ nothing important lives on the app server's own disk.
   a large invoice uploads many photos, so `gunicorn.conf.py` raises the
   worker timeout to 180 s (gunicorn picks it up automatically from the repo
   root when started as `gunicorn app:app`).
+- **Owner login** — a username + password (`OWNER_USERNAME`,
+  `OWNER_PASSWORD`) for the business owner. Sees everything an admin sees —
+  catalog, prices, the Manage page, exchange rates, all exports — but can't
+  add, edit, delete, import or upload anything. Staff leave the username
+  box on the sign-in page empty.
 - **Photographer role** — a third password (`PHOTOGRAPHER_PASSWORD`).
   The photographer can browse like a viewer and has a **Photos** page
   (admins can use it too): choose or drop many photos at once, named after
@@ -220,6 +225,9 @@ only if the store grows well beyond that.
   catalog. Anyone without it only ever sees the sign-in screen. The code
   ships with a placeholder default — always set a real one via the
   environment (locally in `.env`, on the host in its env vars).
+- Set `OWNER_USERNAME` / `OWNER_PASSWORD` (optional) for the owner's
+  view-only login. A short, guessable password is easy to try from the
+  internet, so prefer a longer one.
 - Set `PHOTOGRAPHER_PASSWORD` (optional) for the photographer. If it is
   empty the role is off. Use three different passwords.
 - Set `SECRET_KEY` to a long random string — e.g. output from

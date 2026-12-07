@@ -55,6 +55,10 @@ VIEWER_PASSWORD = os.environ.get('VIEWER_PASSWORD', 'change-me')
 # Optional: the store photographer's password. No default — the role stays
 # switched off until this is set.
 PHOTOGRAPHER_PASSWORD = os.environ.get('PHOTOGRAPHER_PASSWORD', '')
+# Optional: the business owner's login (username + password). Sees everything,
+# including Manage and exports, but cannot change anything. Off until both are set.
+OWNER_USERNAME = os.environ.get('OWNER_USERNAME', '').strip()
+OWNER_PASSWORD = os.environ.get('OWNER_PASSWORD', '')
 SECRET_KEY = os.environ.get('SECRET_KEY', 'change-this-secret-key-before-deploying')
 
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'webp'}
@@ -723,6 +727,11 @@ TRANSLATIONS = {
         'login_success': 'Logged in as admin.',
         'login_success_viewer': 'Logged in.',
         'nav_photos': 'Photos',
+        'field_username': 'Username',
+        'field_username_hint': '(owner only — staff leave this empty)',
+        'login_success_owner': 'Logged in as owner — you can see everything; changes are made by the admin.',
+        'owner_view_only': 'View only — you can see and download everything here; changes are made by the admin.',
+        'rates_view_btn': 'View rates',
         'photos_create_new': 'Create new product {id}',
         'photos_new_badge': 'new',
         'photos_create_hint': 'No product with an ID yet? Tick “Create new product” next to it and it is created with just the ID and photo — check the ID carefully first. When the invoice is imported later, the product’s empty details are filled in from it.',
@@ -915,6 +924,11 @@ TRANSLATIONS = {
         'login_success': 'تم تسجيل الدخول كمسؤول.',
         'login_success_viewer': 'تم تسجيل الدخول.',
         'nav_photos': 'الصور',
+        'field_username': 'اسم المستخدم',
+        'field_username_hint': '(للمالك فقط — يتركه الموظفون فارغًا)',
+        'login_success_owner': 'تم تسجيل الدخول كمالك — يمكنك رؤية كل شيء، والتعديل يتم من قبل المسؤول.',
+        'owner_view_only': 'عرض فقط — يمكنك رؤية وتنزيل كل شيء هنا، والتعديل يتم من قبل المسؤول.',
+        'rates_view_btn': 'عرض الأسعار',
         'photos_create_new': 'إنشاء منتج جديد {id}',
         'photos_new_badge': 'جديد',
         'photos_create_hint': 'المنتج غير موجود بعد؟ ضع علامة على «إنشاء منتج جديد» بجانبه فيُنشأ بالرقم والصورة فقط — تأكد من الرقم أولًا. عند استيراد الفاتورة لاحقًا تُملأ البيانات الفارغة للمنتج منها.',
@@ -990,6 +1004,8 @@ def inject_globals():
         is_admin=bool(session.get('is_admin')),
         is_viewer=bool(session.get('is_viewer') or session.get('is_admin')),
         can_add_photos=bool(session.get('is_photographer') or session.get('is_admin')),
+        is_owner=bool(session.get('is_owner')),
+        can_view_all=bool(session.get('is_owner') or session.get('is_admin')),
         r2_url=r2_url,
     )
 
@@ -1032,6 +1048,17 @@ def viewer_required(f):
     return decorated
 
 
+def owner_required(f):
+    """Owner (read-only) or admin: pages that show everything but change nothing."""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if not (session.get('is_owner') or session.get('is_admin')):
+            flash(t('login_required_msg'), 'error')
+            return redirect(url_for('login', next=request.path))
+        return f(*args, **kwargs)
+    return decorated
+
+
 def photographer_required(f):
     """Photographer or admin. (A photographer is a viewer who may also add photos.)"""
     @wraps(f)
@@ -1050,22 +1077,34 @@ def login():
     next_url = request.values.get('next') or url_for('index')
     if request.method == 'POST':
         password = request.form.get('password', '')
+        username = request.form.get('username', '').strip()
+        if (OWNER_USERNAME and OWNER_PASSWORD and username.lower() == OWNER_USERNAME.lower()
+                and password == OWNER_PASSWORD):
+            session['is_viewer'] = True
+            session['is_owner'] = True
+            session.pop('is_admin', None)
+            session.pop('is_photographer', None)
+            flash(t('login_success_owner'), 'success')
+            return redirect(request.form.get('next') or url_for('index'))
         if ADMIN_PASSWORD and password == ADMIN_PASSWORD:
             session['is_admin'] = True
             session['is_viewer'] = True
             session.pop('is_photographer', None)
+            session.pop('is_owner', None)
             flash(t('login_success'), 'success')
             return redirect(request.form.get('next') or url_for('index'))
         if PHOTOGRAPHER_PASSWORD and password == PHOTOGRAPHER_PASSWORD:
             session['is_viewer'] = True
             session['is_photographer'] = True
             session.pop('is_admin', None)
+            session.pop('is_owner', None)
             flash(t('login_success_viewer'), 'success')
             return redirect(request.form.get('next') or url_for('index'))
         if VIEWER_PASSWORD and password == VIEWER_PASSWORD:
             session['is_viewer'] = True
             session.pop('is_admin', None)
             session.pop('is_photographer', None)
+            session.pop('is_owner', None)
             flash(t('login_success_viewer'), 'success')
             return redirect(request.form.get('next') or url_for('index'))
         flash(t('login_failed'), 'error')
@@ -1077,6 +1116,7 @@ def logout():
     session.pop('is_admin', None)
     session.pop('is_viewer', None)
     session.pop('is_photographer', None)
+    session.pop('is_owner', None)
     flash(t('logout_success'), 'success')
     return redirect(url_for('login'))
 
@@ -1141,7 +1181,7 @@ def item_card(item_id):
 # Routes — full catalog export (admin only)
 # ---------------------------------------------------------------------------
 @app.route('/export/items.csv')
-@login_required
+@owner_required
 def export_csv():
     items = all_items_with_images()
     buf = io.StringIO()
@@ -1187,7 +1227,7 @@ def build_backup_payload():
 
 
 @app.route('/export/items.json')
-@login_required
+@owner_required
 def export_json():
     stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
     body = json.dumps(build_backup_payload(), ensure_ascii=False, indent=2)
@@ -1197,7 +1237,7 @@ def export_json():
 
 
 @app.route('/export/items.xlsx')
-@login_required
+@owner_required
 def export_xlsx():
     items = all_items_with_images()
     max_photos = min(10, max((len(it['images']) for it in items), default=0))
@@ -1250,7 +1290,7 @@ def export_xlsx():
 
 
 @app.route('/export/catalog.zip')
-@login_required
+@owner_required
 def export_zip():
     """CSV plus every photo file, named by item ID. Downloads each image from
     R2 in turn, so this is an occasional-use admin action, not a hot path."""
@@ -1498,9 +1538,12 @@ def get_rates():
 
 
 @app.route('/rates', methods=['GET', 'POST'])
-@login_required
+@owner_required
 def rates():
     if request.method == 'POST':
+        if not session.get('is_admin'):          # the owner can look, not change
+            flash(t('login_required_msg'), 'error')
+            return redirect(url_for('rates'))
         code = (request.form.get('code') or '').strip().upper()
         if not re.fullmatch(r'[A-Z]{3}', code) or code == 'KWD':
             flash(t('rate_bad_code'), 'error')
@@ -2018,7 +2061,7 @@ def make_photo_main(item_id, image_id):
 
 
 @app.route('/manage')
-@login_required
+@owner_required
 def manage():
     conn = get_db()
     cur = conn.cursor()
