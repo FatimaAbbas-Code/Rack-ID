@@ -55,9 +55,8 @@ VIEWER_PASSWORD = os.environ.get('VIEWER_PASSWORD', 'change-me')
 # Optional: the store photographer's password. No default — the role stays
 # switched off until this is set.
 PHOTOGRAPHER_PASSWORD = os.environ.get('PHOTOGRAPHER_PASSWORD', '')
-# Optional: the business owner's login (username + password). Sees everything,
-# including Manage and exports, but cannot change anything. Off until both are set.
-OWNER_USERNAME = os.environ.get('OWNER_USERNAME', '').strip()
+# Optional: the business owner's password. Sees everything, including Manage
+# and exports, but cannot change anything. Off until it is set.
 OWNER_PASSWORD = os.environ.get('OWNER_PASSWORD', '')
 SECRET_KEY = os.environ.get('SECRET_KEY', 'change-this-secret-key-before-deploying')
 
@@ -727,8 +726,6 @@ TRANSLATIONS = {
         'login_success': 'Logged in as admin.',
         'login_success_viewer': 'Logged in.',
         'nav_photos': 'Photos',
-        'field_username': 'Username',
-        'field_username_hint': '(owner only — staff leave this empty)',
         'login_success_owner': 'Logged in as owner — you can see everything; changes are made by the admin.',
         'owner_view_only': 'View only — you can see and download everything here; changes are made by the admin.',
         'rates_view_btn': 'View rates',
@@ -924,8 +921,6 @@ TRANSLATIONS = {
         'login_success': 'تم تسجيل الدخول كمسؤول.',
         'login_success_viewer': 'تم تسجيل الدخول.',
         'nav_photos': 'الصور',
-        'field_username': 'اسم المستخدم',
-        'field_username_hint': '(للمالك فقط — يتركه الموظفون فارغًا)',
         'login_success_owner': 'تم تسجيل الدخول كمالك — يمكنك رؤية كل شيء، والتعديل يتم من قبل المسؤول.',
         'owner_view_only': 'عرض فقط — يمكنك رؤية وتنزيل كل شيء هنا، والتعديل يتم من قبل المسؤول.',
         'rates_view_btn': 'عرض الأسعار',
@@ -1077,15 +1072,6 @@ def login():
     next_url = request.values.get('next') or url_for('index')
     if request.method == 'POST':
         password = request.form.get('password', '')
-        username = request.form.get('username', '').strip()
-        if (OWNER_USERNAME and OWNER_PASSWORD and username.lower() == OWNER_USERNAME.lower()
-                and password == OWNER_PASSWORD):
-            session['is_viewer'] = True
-            session['is_owner'] = True
-            session.pop('is_admin', None)
-            session.pop('is_photographer', None)
-            flash(t('login_success_owner'), 'success')
-            return redirect(request.form.get('next') or url_for('index'))
         if ADMIN_PASSWORD and password == ADMIN_PASSWORD:
             session['is_admin'] = True
             session['is_viewer'] = True
@@ -1099,6 +1085,13 @@ def login():
             session.pop('is_admin', None)
             session.pop('is_owner', None)
             flash(t('login_success_viewer'), 'success')
+            return redirect(request.form.get('next') or url_for('index'))
+        if OWNER_PASSWORD and password == OWNER_PASSWORD:
+            session['is_viewer'] = True
+            session['is_owner'] = True
+            session.pop('is_admin', None)
+            session.pop('is_photographer', None)
+            flash(t('login_success_owner'), 'success')
             return redirect(request.form.get('next') or url_for('index'))
         if VIEWER_PASSWORD and password == VIEWER_PASSWORD:
             session['is_viewer'] = True
