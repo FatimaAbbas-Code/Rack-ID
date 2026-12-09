@@ -430,8 +430,12 @@ def allowed_file(filename):
 
 def make_thumbnail_bytes(file_bytes, size=(500, 500)):
     with Image.open(BytesIO(file_bytes)) as img:
-        img = ImageOps.exif_transpose(img).convert('RGB')   # phone photos are stored sideways + EXIF flag
+        # Shrink first (in place; JPEGs decode straight at reduced size) so no
+        # full-size copy of a big camera photo is ever made, then fix rotation.
+        if img.mode not in ('RGB', 'RGBA', 'L', 'LA', 'CMYK'):
+            img = img.convert('RGBA' if 'transparency' in img.info or 'A' in img.getbands() else 'RGB')
         img.thumbnail(size)
+        img = ImageOps.exif_transpose(img).convert('RGB')   # phone photos are stored sideways + EXIF flag
         out = BytesIO()
         img.save(out, 'JPEG', quality=85)
         return out.getvalue()
@@ -554,6 +558,7 @@ def compose_card_png(item, photo_bytes):
     card = Image.new('RGB', (CARD_W, CARD_H), '#FFFFFF')
     try:
         with Image.open(BytesIO(photo_bytes)) as p:
+            p.draft('RGB', (CARD_W, CARD_PHOTO_H))   # JPEG: decode at the smallest scale that still covers the card
             card.paste(_cover_crop(p.convert('RGB'), CARD_W, CARD_PHOTO_H), (0, 0))
     except Exception:
         pass
@@ -765,7 +770,7 @@ TRANSLATIONS = {
         'photos_st_uploading': 'Uploading…',
         'photos_st_done': 'Added',
         'photos_st_failed': 'Failed — try again',
-        'photos_st_toobig': 'File too large (over 50 MB)',
+        'photos_st_toobig': 'Too large — save it as JPG, or under 50 MB',
         'photos_st_invalid': 'Not a valid image',
         'photos_summary': '{ready} ready · {problems} cannot be uploaded',
         'photos_upload_btn': 'Upload {n} photos',
@@ -960,7 +965,7 @@ TRANSLATIONS = {
         'photos_st_uploading': 'جارٍ الرفع…',
         'photos_st_done': 'تمت الإضافة',
         'photos_st_failed': 'فشل — حاول مرة أخرى',
-        'photos_st_toobig': 'الملف كبير جدًا (أكثر من 50 ميغابايت)',
+        'photos_st_toobig': 'الملف كبير جدًا — احفظه بصيغة JPG أو أقل من 50 ميغابايت',
         'photos_st_invalid': 'ليست صورة صالحة',
         'photos_summary': '{ready} جاهزة · {problems} لا يمكن رفعها',
         'photos_upload_btn': 'رفع {n} صورة',
@@ -1955,6 +1960,8 @@ def photos_upload():
         return jsonify(status=match['status']), 422
     try:
         jpeg, _size = photo_import.prepare_photo(f.read())
+    except photo_import.PhotoTooBig:
+        return jsonify(status='too_big'), 413
     except photo_import.PhotoError:
         return jsonify(status='invalid_image'), 422
     try:

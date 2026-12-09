@@ -79,7 +79,13 @@ nothing important lives on the app server's own disk.
   new photos go first, so they become the main photo in the catalog; untick
   the box to add them after the existing ones. Photos are converted
   automatically: JPG/PNG/WEBP in, JPG out, rotated upright, long side capped
-  at 2000 px (the original full-size file is not kept). The photographer
+  at 2000 px (the original full-size file is not kept). Photos are shrunk
+  before anything else is done to them, so one camera JPEG needs only
+  ~35 MB of server memory while it's processed; thousands can be uploaded
+  in one go (roughly 1 second each — keep the page open). PNG and WEBP
+  can't be shrunk while loading, so they are limited to about 16 MP / 13 MP
+  (a normal phone photo fits); bigger ones are refused with a message to
+  save them as JPG. The photographer
   cannot add, edit or delete products, or see Manage/exports. If a photo's
   ID isn't in the catalog yet, a **Create new product** box can be ticked
   next to it (off by default, so a typo doesn't make a stray product); the

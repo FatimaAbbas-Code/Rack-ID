@@ -15,6 +15,10 @@ from PIL import Image, ImageCms, ImageOps
 PHOTO_EXTENSIONS = {'jpg', 'jpeg', 'png', 'webp'}
 MAX_EDGE = 2000          # px, long side of the stored photo
 JPEG_QUALITY = 85
+# JPEGs can be decoded at reduced size; PNG/WEBP must be decoded in full, so
+# cap them. Measured peak RAM for one conversion: 12 MP WEBP ~200 MB, 16 MP
+# RGBA PNG ~170 MB (a 12 MP JPEG: ~36 MB). A phone's 12 MP shot still fits.
+MAX_PIXELS = {'PNG': 16_500_000, 'WEBP': 13_000_000}
 
 # "<id>(<n>)", "<id> (<n>)", "<id>_(<n>)"  and  "<id>_<n>"
 _PAREN_SUFFIX = re.compile(r'^(?P<id>.+?)[\s_]*\((?P<n>\d{1,3})\)$')
@@ -23,6 +27,10 @@ _UNDERSCORE_SUFFIX = re.compile(r'^(?P<id>.+?)_(?P<n>\d{1,3})$')
 
 class PhotoError(Exception):
     """The file is not a usable image."""
+
+
+class PhotoTooBig(PhotoError):
+    """A PNG/WEBP with too many pixels to convert safely in the server's memory."""
 
 
 def split_extension(filename):
@@ -127,21 +135,35 @@ def prepare_photo(raw, max_edge=MAX_EDGE, quality=JPEG_QUALITY):
     - transparency flattened onto white, metadata (GPS etc.) dropped
     Raises PhotoError if the bytes are not a readable image.
     """
+    # Memory matters here: the server has ~512 MB and a 12 MP photo is 36 MB
+    # per full-size copy. So shrink FIRST (JPEGs are even decoded straight at
+    # a reduced scale), and only then rotate / convert colours on the small image.
     try:
         with Image.open(BytesIO(raw)) as img:
             if img.format not in ('JPEG', 'PNG', 'WEBP'):
                 raise PhotoError('unsupported format')
+            w, h = img.size
+            if w * h > MAX_PIXELS.get(img.format, float('inf')):
+                raise PhotoTooBig(f'{w}x{h}')
+            scale = min(1.0, max_edge / max(w, h))
+            target = (max(1, int(w * scale)), max(1, int(h * scale)))
             if img.format == 'JPEG':
-                img.draft('RGB', (max_edge, max_edge))   # decode at reduced size: faster, less RAM
+                # Must keep the aspect ratio: a square request on a 4:3 photo
+                # makes the decoder fall back to full size.
+                img.draft('RGB', target)
+            if img.mode == 'P':
+                img = img.convert('RGBA' if 'transparency' in img.info else 'RGB')
+            elif img.mode not in ('RGB', 'RGBA', 'L', 'LA', 'CMYK'):
+                img = img.convert('RGBA' if 'A' in img.getbands() else 'RGB')
+            img.thumbnail((max_edge, max_edge), Image.LANCZOS)   # in place; keeps EXIF + ICC info
             img = ImageOps.exif_transpose(img)
-            if img.mode in ('RGBA', 'LA') or (img.mode == 'P' and 'transparency' in img.info):
+            if img.mode in ('RGBA', 'LA'):
                 rgba = img.convert('RGBA')
                 flat = Image.new('RGB', rgba.size, (255, 255, 255))
                 flat.paste(rgba, mask=rgba.getchannel('A'))
                 img = flat
             else:
                 img = _to_srgb(img).convert('RGB')
-            img.thumbnail((max_edge, max_edge), Image.LANCZOS)
             out = BytesIO()
             img.save(out, 'JPEG', quality=quality, optimize=True, progressive=True)
             return out.getvalue(), img.size
