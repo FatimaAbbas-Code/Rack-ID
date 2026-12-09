@@ -151,6 +151,9 @@ def prepare_photo(raw, max_edge=MAX_EDGE, quality=JPEG_QUALITY):
                 # Must keep the aspect ratio: a square request on a 4:3 photo
                 # makes the decoder fall back to full size.
                 img.draft('RGB', target)
+                # Decode now: otherwise thumbnail() below re-requests a draft of
+                # twice the target and can undo this (full-size decode, slower).
+                img.load()
             if img.mode == 'P':
                 img = img.convert('RGBA' if 'transparency' in img.info else 'RGB')
             elif img.mode not in ('RGB', 'RGBA', 'L', 'LA', 'CMYK'):
