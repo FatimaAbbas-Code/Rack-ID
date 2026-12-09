@@ -24,6 +24,7 @@ _HEADER_ALIASES = {
     'qty': ('quantity', 'qty', 'pcs'),
     'price': ('price', 'unit price'),
     'amount': ('amount', 'total'),
+    'description': ('description', 'desc', 'product name', 'item name'),
 }
 
 KNOWN_COLORS = [
@@ -55,6 +56,14 @@ class InvoiceError(Exception):
     """The file couldn't be read as a recognisable invoice (message is user-facing)."""
 
 
+def _fix_color_word(word):
+    upper = word.upper()
+    if len(upper) < 4 or not upper.isalpha() or upper in KNOWN_COLORS:
+        return upper if upper.isalpha() else word
+    close = get_close_matches(upper, KNOWN_COLORS, n=1, cutoff=0.75)
+    return close[0] if close else upper
+
+
 def normalize_colors(raw):
     """'BALCK 150\\nGRAY 150' / '黑150 浅灰 75' -> 'BLACK 150, GRAY 150'.
     Fixes obvious typos, translates common Chinese color words, keeps 4C/50
@@ -62,6 +71,10 @@ def normalize_colors(raw):
     text = ' '.join((raw or '').split())
     if not text:
         return ''
+    if re.search(r'\d+\s*#', text):
+        # 'BALCK 54#' / 'MIX OFF WHITE 49#': the number is a color code, not a
+        # quantity — keep every word, only fix obviously misspelled color words.
+        return ' '.join(_fix_color_word(w) for w in text.split())
     parts = []
     for m in _COLOR_TOKEN.finditer(text):
         if m.group(1):
@@ -114,13 +127,30 @@ def detect_currency(price_text):
     return None
 
 
+def _header_labels(cell):
+    """Possible English labels of a header cell. Factories often write the
+    header in two languages ('STYLE NO.\\n款号', 'PRICE 单价'), so try each
+    line, and the text with any Chinese removed."""
+    text = cell or ''
+    labels = [' '.join(line.split()).lower() for line in text.splitlines()]
+    labels.append(' '.join(_CJK.sub(' ', text).split()).lower())
+    return [lab for lab in labels if lab]
+
+
+def _header_key(cell, taken=()):
+    for label in _header_labels(cell):
+        for key, aliases in _HEADER_ALIASES.items():
+            if key not in taken and label in aliases:
+                return key
+    return None
+
+
 def _column_map(header_cells):
     mapping = {}
     for idx, cell in enumerate(header_cells):
-        label = (cell or '').strip().lower()
-        for key, aliases in _HEADER_ALIASES.items():
-            if key not in mapping and label in aliases:
-                mapping[key] = idx
+        key = _header_key(cell, mapping)
+        if key:
+            mapping[key] = idx
     return mapping
 
 
@@ -175,10 +205,11 @@ def parse_factory_pdf(pdf_bytes):
     colmap = None
     invoice_total_qty = None
     first_text = doc[0].get_text() if len(doc) else ''
-    for key, pattern in (('invoice_no', r'INVOICE\s*NO\.?\s*:?\s*([^\s]+)'),
-                         ('delivery', r'DELIVERY\s*DATE\s*:?\s*([\d\-/.]+)'),
-                         ('customer', r'CUSTOMER\s*:?\s*([^\s]+)'),
-                         ('supplier', r'SUPPLIER\s*:?\s*([^\s]+)')):
+    sep = r'\s*[:："\']?\s*'     # 'SUPPLIER:', 'SUPPLIER：', and typos like 'SUPPLIER"'
+    for key, pattern in (('invoice_no', r'INVOICE\s*NO\.?' + sep + r'([^\s]+)'),
+                         ('delivery', r'DELIVERY\s*DATE' + sep + r'([\d\-/.]+)'),
+                         ('customer', r'CUSTOMER' + sep + r'([^\s]+)'),
+                         ('supplier', r'SUPPLIER' + sep + r'([^\s]+)')):
         m = re.search(pattern, first_text, re.I)
         if m:
             meta[key] = m.group(1).strip()
@@ -190,10 +221,13 @@ def parse_factory_pdf(pdf_bytes):
         table = tables[0]
         data = table.extract()
         infos = page.get_image_info(xrefs=True)
+        # A cell merged down over several rows (one photo / description shared by
+        # all the color rows of a style) reads as None on the rows below it.
+        last_photo, last_desc = None, ''
         for rowdata, row in zip(data, table.rows):
             first = (rowdata[0] or '').strip()
             if colmap is None:
-                if any((c or '').strip().lower() in _HEADER_ALIASES['style'] for c in rowdata):
+                if any(_header_key(c) == 'style' for c in rowdata):
                     colmap = _column_map(rowdata)
                 continue                       # header (or pre-header) row
             if first.upper().startswith('TOTAL'):
@@ -213,8 +247,9 @@ def parse_factory_pdf(pdf_bytes):
                 return rowdata[idx] if idx is not None and idx < len(rowdata) else ''
 
             photo = None
-            if 'pic' in colmap and colmap['pic'] < len(row.cells) and row.cells[colmap['pic']]:
-                x0, y0, x1, y1 = row.cells[colmap['pic']]
+            pic = colmap.get('pic')
+            if pic is not None and pic < len(row.cells) and row.cells[pic]:
+                x0, y0, x1, y1 = row.cells[pic]
                 best = None
                 for im in infos:
                     bx0, by0, bx1, by1 = im['bbox']
@@ -225,6 +260,19 @@ def parse_factory_pdf(pdf_bytes):
                             best = (area, im['xref'])
                 if best:
                     photo = _extract_photo(doc, pymupdf, best[1])
+                last_photo = photo
+            elif pic is not None and pic < len(row.cells):
+                photo = last_photo             # merged picture cell from a row above
+
+            desc_idx = colmap.get('description')
+            if desc_idx is not None and desc_idx < len(rowdata):
+                if rowdata[desc_idx] is None:
+                    desc = last_desc           # merged description cell
+                else:
+                    desc = ' '.join(_CJK.sub(' ', rowdata[desc_idx]).split())
+                    last_desc = desc
+            else:
+                desc = ''
 
             price_text = cell('price')
             if 'currency' not in meta:
@@ -240,6 +288,7 @@ def parse_factory_pdf(pdf_bytes):
                 'qty': _to_int(cell('qty')),
                 'unit_price': _to_decimal(price_text),
                 'amount': _to_decimal(cell('amount')),
+                'description': desc[:200],
                 'photo': photo,
             })
 

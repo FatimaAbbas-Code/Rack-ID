@@ -1286,7 +1286,10 @@ def export_xlsx():
 @owner_required
 def export_zip():
     """CSV plus every photo file, named by item ID. Downloads each image from
-    R2 in turn, so this is an occasional-use admin action, not a hot path."""
+    R2 in turn, so this is an occasional-use admin action, not a hot path.
+
+    The ZIP is built in a temporary file on disk, not in memory: with
+    hundreds of photos it can be bigger than the server's whole RAM."""
     items = all_items_with_image_keys()
     s3 = get_r2_client()
 
@@ -1295,8 +1298,9 @@ def export_zip():
     writer.writerow(['id', 'name', 'category', 'date_added', 'photo_count', 'photo_files']
                      + list(INVENTORY_FIELDS) + ['colors', 'sizes'])
 
-    mem = io.BytesIO()
-    with zipfile.ZipFile(mem, 'w', zipfile.ZIP_DEFLATED) as zf:
+    tmp = tempfile.TemporaryFile()
+    # Photos are already-compressed JPEGs: store them as-is (deflating wastes CPU).
+    with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_STORED) as zf:
         for it in items:
             safe_id = safe_filename(it['id'])
             saved = []
@@ -1304,8 +1308,9 @@ def export_zip():
                 ext = key.rsplit('.', 1)[-1].lower() if '.' in key else 'jpg'
                 arcname = f'images/{safe_id}_{i}.{ext}'
                 try:
-                    body = s3.get_object(Bucket=R2_BUCKET_NAME, Key=key)['Body'].read()
-                    zf.writestr(arcname, body)
+                    body = s3.get_object(Bucket=R2_BUCKET_NAME, Key=key)['Body']
+                    with zf.open(arcname, 'w') as dest:
+                        shutil.copyfileobj(body, dest, 256 * 1024)
                     saved.append(arcname.split('/', 1)[1])
                 except Exception:
                     pass
@@ -1314,12 +1319,13 @@ def export_zip():
                              added, len(it['image_keys']), ' | '.join(saved)]
                              + [it[f] if it[f] is not None else '' for f in INVENTORY_FIELDS]
                              + [it['colors'] or '', it['sizes'] or ''])
-        zf.writestr('catalog.csv', '﻿' + index.getvalue())
+        zf.writestr('catalog.csv', '﻿' + index.getvalue(), zipfile.ZIP_DEFLATED)
 
+    tmp.seek(0)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
-    return Response(mem.getvalue(), mimetype='application/zip', headers={
-        'Content-Disposition': f'attachment; filename="rack-and-id-{stamp}.zip"',
-    })
+    # send_file streams it from disk and closes (= deletes) the temp file afterwards
+    return send_file(tmp, mimetype='application/zip', as_attachment=True,
+                     download_name=f'rack-and-id-{stamp}.zip')
 
 
 # ---------------------------------------------------------------------------
@@ -1649,6 +1655,7 @@ def import_invoice():
             rows.append({
                 'seq': row['seq'], 'style': row['style'], 'colors': row['colors'],
                 'sizes': row['sizes'], 'qty': row['qty'],
+                'description': row.get('description') or '',
                 'unit_price': str(row['unit_price']) if row['unit_price'] is not None else None,
                 'has_photo': bool(row['photo']),
             })

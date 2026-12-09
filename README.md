@@ -47,7 +47,12 @@ nothing important lives on the app server's own disk.
   of capitals and only its *empty* details — quantity, purchase price,
   colors, sizes, and a name typed in the preview — are filled in; nothing
   is overwritten and the invoice photo isn't added. Stock is left empty (the goods haven't arrived
-  yet). Only PDF is supported so far — an Excel version needs a sample file.
+  yet). Headers written in two languages (`STYLE NO.` / `款号`) are
+  recognised; when one photo or description is merged across several color
+  rows of a style, every row gets it. A DESCRIPTION column pre-fills the
+  name in the preview. Color codes like `BALCK 54#` become `BLACK 54#`
+  (the number is kept as a color code, not read as a quantity).
+  Only PDF is supported so far — an Excel version needs a sample file.
 - **Exchange rates** (admin, Manage → *Edit rates*) — set how many KWD one
   unit of a foreign currency is worth (e.g. `CNY`). Invoice prices are
   converted with it at import time; with no rate set, prices are simply not
@@ -89,7 +94,9 @@ nothing important lives on the app server's own disk.
 - **Export** (admin only) — from the catalog page, download the whole
   catalog as **Excel** (`.xlsx`, formatted, with clickable photo links),
   a **ZIP** (a `catalog.csv` plus every photo file, named by item ID),
-  plain **CSV**, or **JSON**. The JSON and ZIP double as backups.
+  plain **CSV**, or **JSON**. The JSON and ZIP double as backups. The ZIP
+  is built in a temporary file on the server's disk, not in memory, so a
+  large catalog doesn't push the app over its memory limit.
 - **Language switch** — EN/AR toggle in the nav, with full right-to-left
   layout for Arabic.
 - Thumbnails generated automatically for fast loading even with

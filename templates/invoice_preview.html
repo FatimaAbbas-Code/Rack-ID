@@ -73,7 +73,7 @@
               {% elif r.exists %}<span class="badge">{{ t('preview_exists') }}</span>{% endif %}
             </td>
             <td>
-              <input type="text" class="name-input" name="name_{{ r.n }}" maxlength="200" {{ 'disabled' if blocked else '' }}>
+              <input type="text" class="name-input" name="name_{{ r.n }}" value="{{ r.description or '' }}" maxlength="200" {{ 'disabled' if blocked else '' }}>
             </td>
             <td class="wrap">{{ r.colors }}</td>
             <td class="num">{{ r.sizes }}</td>
